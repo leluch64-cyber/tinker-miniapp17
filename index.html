@@ -1,0 +1,308 @@
+const protocol = document.getElementById('protocol');
+const portrait = document.getElementById('portrait');
+const matrixEl = document.getElementById('matrix');
+const sbtn = document.getElementById('sbtn');
+const sizeBtn = document.getElementById('sizeBtn');
+const modeBtn = document.getElementById('modeBtn');
+const rearmBtn = document.getElementById('rearm');
+const motionBtn = document.getElementById('motionBtn');
+
+// Interactive state
+const MODES = ['COLOR', 'BINARY'];
+const MODE_LABELS = {
+  COLOR: 'РЕЖИМ: ЦВЕТ',
+  BINARY: 'РЕЖИМ: БИНАРНЫЙ'
+};
+
+let isDetailedSize = false;
+let modeIndex = 0;
+
+// Motion state: digits move, colors stay fixed to their cells
+let motionOn = true;
+let cellSpans = [];
+let baseChars = [];
+let colOffsets = [];
+let colSpeeds = [];
+let colAcc = [];
+let rafId = null;
+let lastTs = 0;
+
+// Intro protocol sequence
+setTimeout(() => document.getElementById('l1').classList.add('show'), 350);
+setTimeout(() => document.getElementById('l2').classList.add('show'), 950);
+setTimeout(() => document.getElementById('l3').classList.add('show'), 1550);
+setTimeout(() => {
+  sbtn.classList.add('show');
+  document.getElementById('hint').classList.add('show');
+}, 2050);
+
+function openSecret() {
+  protocol.classList.add('hidden');
+  setTimeout(() => {
+    protocol.style.display = 'none';
+    portrait.classList.add('active');
+    render();
+  }, 450);
+}
+
+sbtn.addEventListener('click', openSecret);
+protocol.addEventListener('click', (e) => {
+  if (e.target === protocol || e.target.id === 'hint' || e.target.id === 'l3') {
+    openSecret();
+  }
+});
+
+// Convert hex RGB to luminance for phosphor binary shading
+function hexLuminance(hex) {
+  const clean = hex.replace('#', '');
+  const r = parseInt(clean.slice(0, 2), 16) || 0;
+  const g = parseInt(clean.slice(2, 4), 16) || 0;
+  const b = parseInt(clean.slice(4, 6), 16) || 0;
+  return (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+}
+
+function getCellColor(ch, origHex, mode) {
+  const lum = hexLuminance(origHex);
+  if (mode === 'COLOR') {
+    return boostPortraitColor(ch, origHex);
+  }
+  // Monochrome green binary mode
+  const boost = ch === '1' ? 0.2 : 0.0;
+  const v = Math.min(1, lum * 1.15 + boost);
+  const r = Math.round(v * 28);
+  const g = Math.round(45 + v * 210);
+  const b = Math.round(18 + v * 92);
+  return `rgb(${r},${g},${b})`;
+}
+
+// Convert hex to HSL so we can punch up saturation and luminance by region
+function hexToHsl(hex) {
+  const clean = hex.replace('#', '');
+  const r = (parseInt(clean.slice(0, 2), 16) || 0) / 255;
+  const g = (parseInt(clean.slice(2, 4), 16) || 0) / 255;
+  const b = (parseInt(clean.slice(4, 6), 16) || 0) / 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const d = max - min;
+  let h = 0;
+  const l = (max + min) / 2;
+  const s = d === 0 ? 0 : d / (1 - Math.abs(2 * l - 1));
+
+  if (d !== 0) {
+    if (max === r) h = ((g - b) / d + (g < b ? 6 : 0)) % 6;
+    else if (max === g) h = (b - r) / d + 2;
+    else h = (r - g) / d + 4;
+    h *= 60;
+  }
+  return { h, s, l };
+}
+
+function hslToCss(h, s, l) {
+  const hh = ((h % 360) + 360) % 360;
+  const ss = Math.max(0, Math.min(100, s * 100)).toFixed(1);
+  const ll = Math.max(0, Math.min(100, l * 100)).toFixed(1);
+  return `hsl(${hh.toFixed(1)}deg ${ss}% ${ll}%)`;
+}
+
+// Boost tinkerMatrix pixels to match the reference portrait's crimson, glowing gold, and steel tones
+function boostPortraitColor(ch, origHex) {
+  const { h, s, l } = hexToHsl(origHex);
+  const bitBoost = ch === '1' ? 0.05 : -0.02;
+
+  // Deep shadow pixels stay dark so contrast and silhouette remain sharp
+  if (l < 0.14) {
+    return hslToCss(h, Math.min(1, s * 1.2), Math.max(0.04, l * 0.72 + bitBoost * 0.25));
+  }
+
+  // Glowing golden-yellow goggles & warm amber highlights
+  if (h >= 28 && h <= 78 && s > 0.16) {
+    const nh = h < 52 ? 46 : 54;
+    const ns = Math.min(1, s * 1.45 + 0.22);
+    const nl = Math.min(0.84, l * 1.38 + 0.14 + bitBoost);
+    return hslToCss(nh, ns, nl);
+  }
+
+  // Rich crimson-red hood/cap & warm red-orange accents
+  if ((h < 28 || h > 325) && s > 0.15) {
+    const nh = h > 325 ? 352 : 6;
+    const ns = Math.min(1, s * 1.42 + 0.18);
+    const nl = Math.min(0.72, Math.max(0.26, l * 1.28 + 0.08 + bitBoost));
+    return hslToCss(nh, ns, nl);
+  }
+
+  // Cool steel-silver & slate mechanical armor/gears (with subtle violet-blue cast)
+  const isCool = (h >= 180 && h <= 325) || s <= 0.18;
+  if (isCool) {
+    const nh = h > 220 ? 228 : 206;
+    const ns = Math.min(0.45, s * 1.35 + 0.08);
+    const nl = Math.min(0.92, Math.max(0.22, l * 1.32 + 0.1 + bitBoost));
+    return hslToCss(nh, ns, nl);
+  }
+
+  // Fallback vivid boost
+  return hslToCss(h, Math.min(1, s * 1.35 + 0.12), Math.min(0.85, l * 1.25 + bitBoost));
+}
+
+function getCellGlow(ch, origHex, mode) {
+  if (mode !== 'COLOR') return '';
+  const { h, s, l } = hexToHsl(origHex);
+  if (l < 0.24) return '';
+  if (h >= 28 && h <= 78 && s > 0.18) {
+    return 'text-shadow:0 0 8px rgba(255,214,64,0.85),0 0 14px rgba(255,140,0,0.45);';
+  }
+  if ((h < 28 || h > 325) && s > 0.22 && l > 0.3) {
+    return 'text-shadow:0 0 7px rgba(255,56,82,0.72);';
+  }
+  if (ch === '1' && l > 0.58) {
+    return 'text-shadow:0 0 6px rgba(210,232,255,0.55);';
+  }
+  return '';
+}
+
+// Prepare references to every cell so digits can move while colors stay put
+function setupMotion() {
+  baseChars = tinkerMatrix.map(row => row.map(cell => cell[0]));
+  const spans = matrixEl.querySelectorAll('.bin');
+  cellSpans = [];
+  let k = 0;
+  for (const row of tinkerMatrix) {
+    const rowSpans = [];
+    for (let c = 0; c < row.length; c++) {
+      rowSpans.push(spans[k++]);
+    }
+    cellSpans.push(rowSpans);
+  }
+
+  const cols = Math.max(...tinkerMatrix.map(row => row.length));
+  colOffsets = new Array(cols).fill(0);
+  colAcc = new Array(cols).fill(0).map(() => Math.random());
+  // Each column falls at its own speed (rows per second)
+  colSpeeds = new Array(cols).fill(0).map(() => 2.5 + Math.random() * 9);
+}
+
+function updateColumn(c) {
+  const rows = baseChars.length;
+  const offset = colOffsets[c];
+  for (let r = 0; r < rows; r++) {
+    const span = cellSpans[r][c];
+    if (!span) continue;
+    const src = (r - offset + rows * 1000) % rows;
+    const ch = baseChars[src][c] !== undefined ? baseChars[src][c] : '0';
+    if (span.textContent !== ch) span.textContent = ch;
+  }
+}
+
+function motionTick(ts) {
+  if (!motionOn) {
+    rafId = null;
+    return;
+  }
+  if (!lastTs) lastTs = ts;
+  let dt = (ts - lastTs) / 1000;
+  lastTs = ts;
+  if (dt > 0.1) dt = 0.1;
+
+  const rows = baseChars.length;
+  if (rows > 0) {
+    for (let c = 0; c < colOffsets.length; c++) {
+      colAcc[c] += colSpeeds[c] * dt;
+      const steps = Math.floor(colAcc[c]);
+      if (steps > 0) {
+        colAcc[c] -= steps;
+        colOffsets[c] = (colOffsets[c] + steps) % rows;
+        updateColumn(c);
+      }
+    }
+
+    // Light random flicker of individual digits
+    for (let i = 0; i < 8; i++) {
+      const r = Math.floor(Math.random() * rows);
+      const rowSpans = cellSpans[r];
+      if (!rowSpans || !rowSpans.length) continue;
+      const span = rowSpans[Math.floor(Math.random() * rowSpans.length)];
+      if (span) span.textContent = Math.random() < 0.5 ? '0' : '1';
+    }
+  }
+
+  rafId = requestAnimationFrame(motionTick);
+}
+
+function startMotion() {
+  if (rafId || !motionOn) return;
+  lastTs = 0;
+  rafId = requestAnimationFrame(motionTick);
+}
+
+function stopMotion() {
+  if (rafId) cancelAnimationFrame(rafId);
+  rafId = null;
+}
+
+function render(rearm = false) {
+  try {
+    const mode = MODES[modeIndex];
+    matrixEl.classList.toggle('mode-color', mode === 'COLOR');
+    matrixEl.classList.toggle('mode-binary', mode === 'BINARY');
+
+    let html = '';
+    for (const row of tinkerMatrix) {
+      for (const [ch, col] of row) {
+        const color = getCellColor(ch, col, mode);
+        const glow = getCellGlow(ch, col, mode);
+        html += `<span class="bin" style="color:${color};${glow}">${ch}</span>`;
+      }
+      html += '\n';
+    }
+    matrixEl.innerHTML = html;
+    requestAnimationFrame(() => matrixEl.classList.add('show'));
+
+    setupMotion();
+    startMotion();
+
+    if (rearm) {
+      let n = 0;
+      const iv = setInterval(() => {
+        const baseFilter = mode === 'COLOR'
+          ? 'contrast(1.32) saturate(1.48) brightness(1.14) drop-shadow(0 0 10px rgba(255, 196, 64, 0.22))'
+          : 'contrast(1.22) saturate(1.15) drop-shadow(0 0 6px rgba(0, 255, 120, 0.14))';
+        matrixEl.style.filter = `brightness(${1.18 + Math.random() * 0.25}) contrast(1.38) saturate(1.55) drop-shadow(0 0 12px rgba(255,205,70,0.35))`;
+        setTimeout(() => {
+          matrixEl.style.filter = baseFilter;
+        }, 45);
+        if (++n > 6) clearInterval(iv);
+      }, 70);
+    }
+  } catch (err) {
+    matrixEl.textContent = 'Render error: ' + err.message;
+    matrixEl.classList.add('show');
+  }
+}
+
+rearmBtn.addEventListener('click', () => {
+  matrixEl.classList.remove('show');
+  setTimeout(() => render(true), 240);
+});
+
+sizeBtn.addEventListener('click', () => {
+  isDetailedSize = !isDetailedSize;
+  matrixEl.classList.toggle('size-detailed', isDetailedSize);
+  matrixEl.classList.toggle('size-compact', !isDetailedSize);
+  sizeBtn.textContent = isDetailedSize ? 'РАЗМЕР: ДЕТАЛЬНЫЙ' : 'РАЗМЕР: КОМПАКТНЫЙ';
+  sizeBtn.classList.toggle('active', !isDetailedSize);
+});
+
+modeBtn.addEventListener('click', () => {
+  modeIndex = (modeIndex + 1) % MODES.length;
+  const mode = MODES[modeIndex];
+  modeBtn.textContent = MODE_LABELS[mode];
+  modeBtn.classList.toggle('active', mode === 'COLOR');
+  render(false);
+});
+
+motionBtn.addEventListener('click', () => {
+  motionOn = !motionOn;
+  motionBtn.textContent = motionOn ? 'ДВИЖЕНИЕ: ВКЛ' : 'ДВИЖЕНИЕ: ВЫКЛ';
+  motionBtn.classList.toggle('active', motionOn);
+  if (motionOn) startMotion();
+  else stopMotion();
+});
